@@ -1,36 +1,28 @@
-# Description
+<!-- Please read the contributing guide first: https://github.com/A3sal0n/CyberThreatHunting/blob/master/CONTRIBUTING.md -->
 
-Please include a summary of the change and which issue is fixed. Please also include relevant motivation and context. List any dependencies that are required for this change.
+## What does this change?
 
-Fixes # (issue)
+<!-- A short summary. Link the related issue if there is one, for example: Fixes #12 -->
 
-## Type of change
+## Checklist
 
-Please delete options that are not relevant.
+<!-- Complete the section that applies and delete the others. -->
 
-- [ ] Bug fix (non-breaking change which fixes an issue)
-- [ ] New feature (non-breaking change which adds functionality)
-- [ ] Breaking change (fix or feature that would cause existing functionality to not work as expected)
-- [ ] This change requires a documentation update
+**Resource**
 
-# How Has This Been Tested?
+- [ ] It is about threat hunting, usable for free, and not already listed
+- [ ] This pull request adds only one resource
+- How it helps threat hunters:
+- Have you used it yourself?
+- Are you affiliated with it?
 
-Please describe the tests that you ran to verify your changes. Provide instructions so we can reproduce. Please also list any relevant details for your test configuration
+**Hunt**
 
-- [ ] Test A
-- [ ] Test B
+- [ ] It follows the hunt structure in the contributing guide
+- [ ] Original authors are credited, and examples contain no sensitive data
 
-**Test Configuration**:
-* Hardware:
-* OS and version:
+**Script**
 
-# Checklist:
-
-- [ ] My code follows the style guidelines of this project
-- [ ] I have performed a self-review of my own code
-- [ ] I have commented my code, particularly in hard-to-understand areas
-- [ ] I have made corresponding changes to the documentation
-- [ ] My changes generate no new warnings
-- [ ] I have added tests that prove my fix is effective or that my feature works
-- [ ] New and existing unit tests pass locally with my changes
-- [ ] Any dependent changes have been merged and published in downstream modules
+- [ ] `tools/README.md` and `tools/requirements.txt` are updated if needed
+- [ ] It includes no live malware, credentials or private data
+- How you tested it:
