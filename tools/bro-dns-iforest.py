@@ -26,6 +26,8 @@ from sklearn.cluster import KMeans
 from sklearn.ensemble import IsolationForest
 from sklearn.preprocessing import MinMaxScaler
 
+from lib.zeek import load_records
+
 # Value for the fields that are not present in a record. Bro/Zeek leaves out the
 # fields without data, e.g. there are no TTLs when the domain does not exist.
 MISSING = -1
@@ -37,23 +39,6 @@ def entropy(s):
     """Calculates the Shannon entropy of a string"""
     length = len(s)
     return -sum(n / length * math.log2(n / length) for n in Counter(s).values())
-
-
-def load_records(ifile):
-    """Return the DNS records in a Bro/Zeek log, which must be in JSON format"""
-    records = []
-    with open(ifile, encoding='utf-8') as f:
-        for number, line in enumerate(f, 1):
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                record = None
-            if not isinstance(record, dict):
-                sys.exit(f'Line {number} is not a JSON record. The Bro DNS log must be in JSON format')
-            records.append(record)
-    return records
 
 
 def is_relevant(record):
@@ -111,8 +96,8 @@ def main(argv=None):
 
     try:
         records = [r for r in load_records(args.ifile) if is_relevant(r)]
-    except OSError as e:
-        sys.exit(f'The input file cannot be opened: {e}')
+    except (OSError, ValueError) as e:
+        sys.exit(f'The input file cannot be read: {e}')
 
     if not records:
         sys.exit('The input file does not contain any relevant DNS records')

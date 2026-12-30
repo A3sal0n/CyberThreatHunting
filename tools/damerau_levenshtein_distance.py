@@ -20,25 +20,36 @@ import json
 import sys
 from datetime import datetime
 
-from lib.damerau_levenshtein import DamerauLevenshtein
+from lib.domains import load_top_domains, registered_domain
+from lib.lookalikes import LookalikeFinder
+
+
+def read_lines(path):
+    try:
+        with open(path, encoding='utf-8-sig') as f:
+            return [line.strip() for line in f if line.strip()]
+    except (OSError, UnicodeError) as e:
+        sys.exit(f'The file {path} cannot be read: {e}')
 
 
 def main(argv=None):
     start_time = datetime.now()
 
-    parser = argparse.ArgumentParser(description='Find domains with names very close to well-known domains')
+    parser = argparse.ArgumentParser(description='Find domains that imitate well-known domains or your own ones')
     parser.add_argument('-t', '--tdist', required=True, choices=['domains'], help='type of data to analyze')
     parser.add_argument('-i', '--ifile', required=True, help='input file with one domain per line')
     parser.add_argument('-o', '--ofile', required=True, help='output file, with one JSON object per line')
+    parser.add_argument('-b', '--brands', help='file with your own domains, one per line, to look for imitations of them')
     args = parser.parse_args(argv)
 
-    try:
-        with open(args.ifile, encoding='utf-8-sig') as f:
-            items = f.read().splitlines()
-    except OSError as e:
-        sys.exit(f'The input file cannot be opened: {e}')
+    hosts = sorted({line.lower() for line in read_lines(args.ifile)})
+    own_domains = read_lines(args.brands) if args.brands else []
+    invalid = [domain for domain in own_domains if not registered_domain(domain)]
+    if invalid:
+        sys.exit(f'The file {args.brands} contains invalid domains: {", ".join(invalid)}')
 
-    res = DamerauLevenshtein(items).calc_distance_domains()
+    finder = LookalikeFinder(load_top_domains(), own_domains)
+    res = [match for host in hosts for match in finder.find(host)]
 
     if res:
         try:
@@ -47,7 +58,8 @@ def main(argv=None):
                     f.write(json.dumps(item) + '\n')
         except OSError as e:
             sys.exit(f'The output file cannot be created: {e}')
-        print(f'{len(res)} suspicious entries have been saved to the file {args.ofile}')
+        suspicious = len({match['domain'] for match in res})
+        print(f'{suspicious} of {len(hosts)} domains are suspicious and have been saved to the file {args.ofile}')
     else:
         print('No suspicious entries were found, so no output file was written')
 
