@@ -32,14 +32,13 @@ def registered_domain(name):
     """Return the registered domain of a host name (www.google.co.uk -> google.co.uk).
 
     Returns an empty string if the name has no valid public suffix, which is the
-    case for IP addresses, local names and CSV headers.
+    case for IP addresses, local names and CSV headers. Reverse DNS names are ignored.
     """
-    return _extract(name.strip().rstrip('.').lower()).top_domain_under_public_suffix
+    name = name.strip().rstrip('.').lower()
+    return '' if name.endswith('.arpa') else _extract(name).top_domain_under_public_suffix
 
 
-def load_top_domains(limit=None):
-    """Return the set of most popular domains, or only the first `limit` of them."""
-    query = 'SELECT domain FROM domains ORDER BY rowid LIMIT ?'
+def load_top_domains():
+    """Return the list of popular domains, starting with the most popular one."""
     with closing(sqlite3.connect(TOP_DOMAINS_DB)) as con:
-        rows = con.execute(query, (-1 if limit is None else limit,))
-        return {row[0].lower() for row in rows}
+        return [row[0].lower() for row in con.execute('SELECT domain FROM domains ORDER BY rowid')]

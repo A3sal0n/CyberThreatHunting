@@ -17,56 +17,81 @@
 
 import argparse
 import csv
+import json
 import math
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 
-from scapy.all import DNSQR, PcapReader
+from scapy.all import DNS, DNSQR, TCP, UDP, PcapReader
 from scapy.error import Scapy_Exception
 
 import lib.gib_detect_train as gib
 from lib.domains import load_top_domains, registered_domain
+from lib.zeek import load_records
+
+NXDOMAIN = 3
 
 
 def main(argv=None):
     start_time = datetime.now()
 
     parser = argparse.ArgumentParser(description='Find randomly generated domains, typically used by malware')
-    parser.add_argument('-s', '--source', required=True, choices=['csv', 'pcap'], help='type of input file')
+    parser.add_argument('-s', '--source', required=True, choices=['csv', 'pcap', 'zeek'], help='type of input file')
     parser.add_argument('-i', '--ifile', required=True,
-                        help='packet capture, or CSV file with the domains in the first column')
+                        help='packet capture, Zeek DNS log in JSON format, or CSV file with the domains in the first column')
     parser.add_argument('-o', '--ofile', required=True, help='output file, with one domain per line')
+    parser.add_argument('-c', '--clients',
+                        help='output file for the clients with many failed lookups, with one JSON object per line')
+    parser.add_argument('-m', '--min-failed', type=int, default=10,
+                        help='number of different nonexistent domains for a client to be reported (default: %(default)s)')
     args = parser.parse_args(argv)
+    if args.min_failed < 1:
+        parser.error('--min-failed must be at least 1')
+    if args.clients and args.source == 'csv':
+        parser.error('--clients needs a packet capture or a Zeek log, because CSV files have no clients')
 
     try:
-        if args.source == 'csv':
-            domains = get_csv_domains(args.ifile)
-        else:
-            domains = get_pcap_domains(args.ifile)
-    except (OSError, Scapy_Exception) as e:
+        lookups = Counter(READERS[args.source](args.ifile))
+    except (OSError, ValueError, Scapy_Exception) as e:
         sys.exit(f'The input file cannot be read: {e}')
 
+    domains = registered_domains(name for name, _ in lookups)
     if not domains:
         sys.exit('The input file does not contain any valid domains')
 
     print('Training Markov model')
     model_mat, threshold = gib.train()
 
-    res = find_bad_domains(load_top_domains(), domains, model_mat, threshold)
+    res = find_bad_domains(set(load_top_domains()), domains, model_mat, threshold)
 
     if res:
-        try:
-            with open(args.ofile, 'w', encoding='utf-8') as f:
-                for domain in res:
-                    f.write(domain + '\n')
-        except OSError as e:
-            sys.exit(f'The output file cannot be created: {e}')
+        write_lines(args.ofile, res)
         print(f'{len(res)} of {len(domains)} domains are suspicious and have been saved to the file {args.ofile}')
     else:
         print(f'None of the {len(domains)} domains are suspicious, so no output file was written')
 
+    if args.source != 'csv':
+        clients = find_failing_clients(lookups, set(res), args.min_failed)
+        for client in clients:
+            print('{client} looked up {failed_domains} different domains that do not exist, '
+                  '{suspicious_domains} of them suspicious'.format_map(client))
+        if not clients:
+            print(f'No client looked up {args.min_failed} or more different domains that do not exist')
+        elif args.clients:
+            write_lines(args.clients, map(json.dumps, clients))
+            print(f'The clients have been saved to the file {args.clients}')
+
     print(f'Time elapsed: {datetime.now() - start_time}')
+
+
+def write_lines(path, lines):
+    try:
+        with open(path, 'w', encoding='utf-8') as f:
+            for line in lines:
+                f.write(line + '\n')
+    except OSError as e:
+        sys.exit(f'The output file cannot be created: {e}')
 
 
 def registered_domains(names):
@@ -74,19 +99,64 @@ def registered_domains(names):
     return {registered_domain(name) for name in set(names)} - {''}
 
 
-def get_csv_domains(csv_file):
-    with open(csv_file, encoding='utf-8-sig', newline='') as f:
-        # A header, if there is one, is ignored because it is not a valid domain
-        return registered_domains(row[0] for row in csv.reader(f) if row)
+# The functions below read an input file and return, for each DNS lookup, the name
+# and the address of the client if the domain does not exist, or None otherwise
 
 
-def get_pcap_domains(pcap_file):
-    names = set()
-    with PcapReader(pcap_file) as packets:
+def read_csv(path):
+    with open(path, encoding='utf-8-sig', newline='') as f:
+        for row in csv.reader(f):
+            if row:
+                # A header, if there is one, is ignored later because it is not a valid domain
+                yield row[0], None
+
+
+def read_pcap(path):
+    with PcapReader(path) as packets:
         for pkt in packets:
             if pkt.haslayer(DNSQR):
-                names.add(pkt[DNSQR].qname.decode('utf-8', 'replace'))
-    return registered_domains(names)
+                yield pkt[DNSQR].qname.decode('utf-8', 'replace'), get_failed_client(pkt)
+
+
+def get_failed_client(pkt):
+    dns = pkt.getlayer(DNS)
+    if dns is None or dns.qr != 1 or dns.rcode != NXDOMAIN:
+        return None
+    # Ignore the responses quoted in ICMP errors, which are sent in the opposite direction
+    transport = dns.underlayer
+    if type(transport) not in (UDP, TCP):
+        return None
+    return transport.underlayer.dst
+
+
+def read_zeek(path):
+    for record in load_records(path):
+        if record.get('query'):
+            yield record['query'], record.get('id.orig_h') if record.get('rcode') == NXDOMAIN else None
+
+
+READERS = {'csv': read_csv, 'pcap': read_pcap, 'zeek': read_zeek}
+
+
+def find_failing_clients(lookups, suspicious, min_failed):
+    """Return the clients that looked up many different domains that do not exist.
+
+    Only registered domains are counted, so many failed lookups under the same
+    domain, for example due to a wrong DNS search suffix, are not reported.
+    """
+    failed = defaultdict(Counter)
+    for (name, client), count in lookups.items():
+        domain = registered_domain(name) if client else ''
+        if domain:
+            failed[client][domain] += count
+    clients = [{
+        'client': client,
+        'failed_lookups': sum(domains.values()),
+        'failed_domains': len(domains),
+        'suspicious_domains': len(suspicious & domains.keys()),
+        'examples': sorted(domains)[:5],
+    } for client, domains in failed.items() if len(domains) >= min_failed]
+    return sorted(clients, key=lambda c: (-c['failed_domains'], c['client']))
 
 
 def entropy(s):
