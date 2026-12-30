@@ -278,5 +278,124 @@ class BeaconHuntTest(ScriptTestCase):
             self.assertEqual(self.script.parse_time(value), 1700000000.5)
 
 
+class PcrHuntTest(ScriptTestCase):
+    script = load_script('pcr-hunt')
+
+    @staticmethod
+    def record(sent, received, client='10.0.0.1', destination='1.2.3.4', **fields):
+        return {'id.orig_h': client, 'id.resp_h': destination, 'id.resp_p': 443, 'proto': 'tcp',
+                'orig_bytes': sent, 'resp_bytes': received, **fields}
+
+    def run_on(self, records, *args, baseline=None):
+        for name, content in (('conn.log', records), ('old.log', baseline or [])):
+            Path(name).write_text('\n'.join(json.dumps(r) for r in content), encoding='utf-8')
+        if baseline:
+            args += ('-b', 'old.log')
+        output = self.run_script(self.script, '-i', 'conn.log', '-o', 'out.json', *args)
+        if not Path('out.json').exists():
+            self.assertIn('no output file', output)
+            return []
+        return [json.loads(line) for line in Path('out.json').read_text(encoding='utf-8').splitlines()]
+
+    def test_uploads(self):
+        result, = self.run_on([
+            self.record(15_000_000, 1_000_000), self.record(15_000_000, 1_000_000),
+            self.record(5_000_000, 95_000_000, destination='1.2.3.5'),  # download
+            self.record(9_000_000, 0, client='10.0.0.2'),  # small upload
+            self.record(50_000_000, 0, destination='10.0.0.9')])  # internal
+        self.assertEqual((result['type'], result['client'], result['destination']), ('upload', '10.0.0.1', '1.2.3.4'))
+        self.assertEqual((result['pcr'], result['bytes_sent'], result['connections']), (0.875, 30_000_000, 2))
+        self.assertEqual(result['clients_of_destination'], 2)
+
+    def test_upload_distributed_among_destinations(self):
+        result, = self.run_on([self.record(1_000_000, 10_000, destination=f'1.2.3.{n}') for n in range(1, 31)])
+        self.assertEqual((result['type'], result['client'], result['bytes_sent']), ('client', '10.0.0.1', 30_000_000))
+
+    def test_change_over_baseline(self):
+        baseline = [self.record(1_000_000, 19_000_000), self.record(20_000_000, 20_000_000, client='10.0.0.2')]
+        records = [self.record(20_000_000, 20_000_000), self.record(20_000_000, 20_000_000, client='10.0.0.2')]
+        self.assertEqual(self.run_on(records), [])
+        result, = self.run_on(records, baseline=baseline)
+        self.assertEqual((result['type'], result['client']), ('change', '10.0.0.1'))
+        self.assertEqual((result['pcr'], result['baseline_pcr']), (0, -0.9))
+
+    def test_usual_uploads(self):
+        backup = self.record(30_000_000, 0)
+        new = self.record(20_000_000, 0, destination='1.2.3.5')
+        results = self.run_on([backup, new], baseline=[backup])
+        self.assertEqual([(r['destination'], r['baseline_bytes_sent']) for r in results],
+                         [('1.2.3.4', 30_000_000), ('1.2.3.5', 0)])
+        self.assertNotIn('baseline_bytes_sent', self.run_on([backup, new])[0])
+
+    def test_wrong_sizes_and_missing_fields(self):
+        records = [self.record(4_000_000_000, 500, orig_ip_bytes=900, resp_ip_bytes=900), self.record(None, None),
+                   {'id.orig_h': '10.0.0.1', 'id.resp_h': '1.2.3.4', 'id.resp_p': 443, 'proto': 'tcp'}]
+        self.assertEqual(self.run_on(records), [])
+
+    def test_internal_destinations(self):
+        records = [self.record(50_000_000, 0, destination='10.0.0.9')]
+        with self.assertRaisesRegex(SystemExit, 'relevant connections'):
+            self.run_on(records)
+        self.assertEqual(len(self.run_on(records, '--internal')), 1)
+
+
+class DnsTunnelHuntTest(ScriptTestCase):
+    script = load_script('dns-tunnel-hunt')
+
+    def setUp(self):
+        super().setUp()
+        self.rng = random.Random(1)
+
+    def names(self, domain, length, count=150):
+        return [''.join(self.rng.choices('0123456789abcdef', k=length)) + '.' + domain for _ in range(count)]
+
+    def run_on(self, names, *args):
+        Path('dns.log').write_text('\n'.join(json.dumps(
+            {'id.orig_h': '10.0.0.1', 'query': name, 'qtype_name': 'TXT'}) for name in names), encoding='utf-8')
+        output = self.run_script(self.script, '-s', 'zeek', '-i', 'dns.log', '-o', 'out.json', *args)
+        found = Path('out.json').exists()
+        return [json.loads(line) for line in Path('out.json').read_text(encoding='utf-8').splitlines()] if found else [], output
+
+    def test_finds_only_the_tunnel(self):
+        names = self.names('t.evil-site.ru', 40)
+        others = (self.names('short-names.net', 8) + self.names('few-names.net', 40, count=99)
+                  + ['a-very-long-but-repeated-name.example.org'] * 500 + ['example.org'] * 500
+                  + [f'{n}.0.168.192.in-addr.arpa' for n in range(200)] + self.names('corp.local', 40))
+        (result,), _ = self.run_on(names + names[:50] + others)
+        self.assertEqual((result['client'], result['domain']), ('10.0.0.1', 'evil-site.ru'))
+        self.assertEqual((result['subdomains'], result['lookups']), (150, 200))
+        self.assertEqual((result['average_length'], result['total_length']), (42, 6300))
+        self.assertEqual(result['record_types'], {'TXT': 200})
+
+    def test_popular_domains(self):
+        names = self.names('amazonaws.com', 40)
+        results, output = self.run_on(names)
+        self.assertEqual(results, [])
+        self.assertIn('ignored, use --popular to include them: amazonaws.com', output)
+        self.assertEqual(len(self.run_on(names, '--popular')[0]), 1)
+
+    def test_random_case_does_not_create_subdomains(self):
+        name = 'a-very-long-but-repeated-name.example.org'
+        names = [''.join(self.rng.choice((c, c.upper())) for c in name) for _ in range(500)]
+        self.assertEqual(self.run_on(names)[0], [])
+
+    def test_pcap(self):
+        from scapy.all import DNS, DNSQR, ICMP, IP, UDP, Ether, IPv6, wrpcap
+
+        def packet(name, qr=0):
+            dns = DNS(qr=qr, qd=DNSQR(qname=name, qtype='NULL'))
+            return IP(src='10.0.0.1', dst='8.8.8.8') / UDP(sport=5000, dport=53) / dns
+        names = self.names('evil-site.ru', 40)
+        packets = [packet(name) for name in names]
+        packets += [packet(name, qr=1) for name in names]
+        packets += [IP(src='8.8.8.8', dst='10.0.0.1') / ICMP(type=3, code=3) / packet(name) for name in names]
+        packets += [IPv6(src='2001:db8::1') / UDP(dport=53) / DNS(qd=DNSQR(qname='www.example.com'))]
+        wrpcap('dns.pcap', [Ether(src='00:00:00:00:00:01', dst='00:00:00:00:00:02') / p for p in packets])
+        self.run_script(self.script, '-s', 'pcap', '-i', 'dns.pcap', '-o', 'out.json')
+        result = json.loads(Path('out.json').read_text(encoding='utf-8'))
+        self.assertEqual((result['client'], result['subdomains'], result['lookups']), ('10.0.0.1', 150, 150))
+        self.assertEqual(result['record_types'], {'NULL': 150})
+
+
 if __name__ == '__main__':
     unittest.main()

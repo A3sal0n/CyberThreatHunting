@@ -28,6 +28,7 @@ from scapy.error import Scapy_Exception
 
 import lib.gib_detect_train as gib
 from lib.domains import load_top_domains, registered_domain
+from lib.output import write_lines
 from lib.zeek import load_records
 
 NXDOMAIN = 3
@@ -83,15 +84,6 @@ def main(argv=None):
             print(f'The clients have been saved to the file {args.clients}')
 
     print(f'Time elapsed: {datetime.now() - start_time}')
-
-
-def write_lines(path, lines):
-    try:
-        with open(path, 'w', encoding='utf-8') as f:
-            for line in lines:
-                f.write(line + '\n')
-    except OSError as e:
-        sys.exit(f'The output file cannot be created: {e}')
 
 
 def registered_domains(names):

@@ -129,3 +129,55 @@ Sample output:
 The score goes from 0 (irregular) to 1 (all the intervals are equal). By default, the script reports destinations with a score of at least 0.7 and at least 20 connections, without counting the ones that start within a second of the previous one. Connections to internal addresses are ignored unless the option `--internal` is used.
 
 Many legitimate programs also connect at regular intervals, for example to synchronize the time or to check for updates, so the results need to be reviewed. Destinations contacted by few clients (`clients_of_destination`) are usually more interesting.
+
+### Hunting for data exfiltration with the Producer-Consumer Ratio
+
+This script allows detecting clients that send much more data than they receive, which can be a sign of data exfiltration. It automates the hunt [Producer-Consumer Ratio for Detecting Data Exfiltration](../hunts/analyze_producer_consumer_ratio.md). The ratio (PCR) goes from -1 (only receives data) to 1 (only sends data).
+
+#### Requirements
+
+The input must be a conn log from Zeek (formerly Bro) in JSON format.
+
+#### Usage
+
+`pcr-hunt.py -i <Zeek conn log> -o <output file> [-b <conn log of a previous period>] [-p <minimum PCR>] [-c <minimum change>] [-m <minimum of megabytes sent>] [--internal]`
+
+Example:
+
+`python pcr-hunt.py -i conn-today.log -b conn-yesterday.log -o results.json`
+
+Sample output:
+
+`{"type": "upload", "client": "192.168.1.23", "destination": "203.0.113.20", "port": 443, "proto": "tcp", "pcr": 0.967, "bytes_sent": 240000000, "bytes_received": 4000000, "connections": 20, "clients_of_destination": 1, "baseline_bytes_sent": 0}`
+
+There are three types of results:
+
+- `upload`: the client sent much more data to a destination than it received.
+- `client`: the same, but the data was distributed among several destinations.
+- `change`: the total PCR of the client for a port is much higher than in the baseline. This requires the option `-b`.
+
+By default, the script reports clients that sent at least 10 MB, with a PCR of at least 0.4 or an increase of at least 0.4. To look for exfiltration over DNS or other slow channels, use a lower minimum, e.g. `-m 1`. Connections to internal addresses are ignored unless the option `--internal` is used, which can help to find data staging.
+
+Backups and file synchronization are also reported. With a baseline, `baseline_bytes_sent` shows if the client was already sending data to the same destination. Only connections started by the client are analyzed, so data downloaded from your servers is not detected.
+
+### Hunting for DNS tunnels
+
+This script allows detecting DNS tunnels, which are used to exfiltrate data or to communicate with a C&C server. They hide the data in the names of subdomains, so a client looks up many different and long subdomains of the same domain.
+
+#### Usage
+
+`dns-tunnel-hunt.py -s <pcap/zeek> -i <input file> -o <output file> [-m <minimum of subdomains>] [-l <minimum average length>] [--popular]`
+
+Example:
+
+`python dns-tunnel-hunt.py -s zeek -i dns.log -o tunnels.json`
+
+The input must be a packet capture, or a DNS log from Zeek (formerly Bro) in JSON format.
+
+Sample output:
+
+`{"client": "192.168.1.23", "domain": "example.org", "subdomains": 500, "average_length": 41.7, "total_length": 20850, "lookups": 500, "record_types": {"TXT": 500}, "example": "00435308ad1c64d77d"}`
+
+By default, the script reports clients that looked up at least 100 different subdomains of a domain, with an average length of at least 18 characters. The total length gives an idea of how much data could have been sent.
+
+Some legitimate services also use long names, for example to look up the reputation of files or to track users, so the results need to be reviewed. Popular domains are ignored, but the script shows which ones, and they can be included with the option `--popular`. Check them if they are dynamic DNS services, because attackers can also use those.

@@ -16,15 +16,15 @@
 #along with this program.  If not, see <http://www.gnu.org/licenses/>
 
 import argparse
-import ipaddress
 import json
 import sys
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime
 from statistics import median
 from urllib.parse import urlsplit
 
-from lib.zeek import load_records
+from lib.output import write_lines
+from lib.zeek import format_time, is_internal, load_records, parse_time
 
 # Connections that start within this number of seconds of the previous one are
 # considered part of the same event, e.g. a beacon that needs two requests
@@ -59,12 +59,7 @@ def main(argv=None):
     beacons = find_beacons(connections, args.min_connections, args.min_score)
 
     if beacons:
-        try:
-            with open(args.ofile, 'w', encoding='utf-8') as f:
-                for beacon in beacons:
-                    f.write(json.dumps(beacon) + '\n')
-        except OSError as e:
-            sys.exit(f'The output file cannot be created: {e}')
+        write_lines(args.ofile, map(json.dumps, beacons))
         print(f'{len(beacons)} possible beacons have been saved to the file {args.ofile}')
     else:
         print('No beacons were found, so no output file was written')
@@ -94,24 +89,6 @@ def get_destination(record):
         except ValueError:
             return host
     return record.get('id.resp_h')
-
-
-def is_internal(destination):
-    """Return whether the destination is an address that does not belong to the Internet"""
-    try:
-        address = ipaddress.ip_address(destination)
-    except ValueError:
-        return False
-    return address.is_multicast or not address.is_global
-
-
-def parse_time(value):
-    """Convert to seconds any of the time formats supported by Zeek in JSON logs"""
-    if isinstance(value, str):
-        time = datetime.fromisoformat(value.replace('Z', '+00:00'))
-        return (time if time.tzinfo else time.replace(tzinfo=timezone.utc)).timestamp()
-    # Seconds, or milliseconds if the number is too high
-    return value / 1000 if value > 1e11 else value
 
 
 def get_events(times):
@@ -158,10 +135,6 @@ def find_beacons(connections, min_connections, min_score):
                 'last_seen': format_time(events[-1]),
             })
     return sorted(beacons, key=lambda b: (-b['score'], -b['connections'], b['client'], b['destination']))
-
-
-def format_time(seconds):
-    return datetime.fromtimestamp(seconds, timezone.utc).isoformat(timespec='seconds')
 
 
 if __name__ == "__main__":
