@@ -15,37 +15,50 @@
 
 """Functions to work with Bro/Zeek logs."""
 
+import gzip
 import ipaddress
 import json
 import re
+import zlib
 from datetime import datetime, timezone
 
 ESCAPED = re.compile(r'\\\\|(?:\\x[0-9a-fA-F]{2})+')
 
 
+def read_lines(path):
+    """Read one by one the lines of a text file, which can be compressed with gzip"""
+    with open(path, 'rb') as f:
+        compressed = f.read(2) == b'\x1f\x8b'
+    # Bytes that are not valid text are kept in the same way as Zeek does, e.g. \\xff
+    with (gzip.open if compressed else open)(path, 'rt', encoding='utf-8', errors='backslashreplace') as f:
+        try:
+            yield from f
+        except (EOFError, zlib.error, gzip.BadGzipFile) as e:
+            raise ValueError(f'the compressed file is damaged or incomplete ({e})') from None
+
+
 def load_records(path):
     """Read one by one the records in a Bro/Zeek log, in JSON or tab-separated format.
 
-    Fields without a value are not included in the records.
+    The log can be compressed with gzip. Fields without a value are not included
+    in the records.
     """
     header = TsvHeader()
-    # Bytes that are not valid text are kept in the same way as Zeek does, e.g. \\xff
-    with open(path, encoding='utf-8', errors='backslashreplace') as f:
-        for number, line in enumerate(f, 1):
-            line = line.rstrip('\n')
-            if not line.strip():
+    for number, line in enumerate(read_lines(path), 1):
+        line = line.rstrip('\n')
+        if not line.strip():
+            continue
+        try:
+            if line.startswith('#'):
+                header.read(line)
                 continue
-            try:
-                if line.startswith('#'):
-                    header.read(line)
-                    continue
-                record = header.parse(line) if header.fields else json.loads(line)
-                if not isinstance(record, dict):
-                    raise ValueError
-            except (ValueError, IndexError):
-                raise ValueError(f'line {number} is not valid. The file must be a Bro/Zeek log in JSON format, or '
-                                 'in tab-separated format including the header') from None
-            yield record
+            record = header.parse(line) if header.fields else json.loads(line)
+            if not isinstance(record, dict):
+                raise ValueError
+        except (ValueError, IndexError):
+            raise ValueError(f'line {number} is not valid. The file must be a Bro/Zeek log in JSON format, or '
+                             'in tab-separated format including the header') from None
+        yield record
 
 
 class TsvHeader:

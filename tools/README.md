@@ -12,7 +12,7 @@ All the scripts work offline. Use the option `-h` to see the parameters of a scr
 
 #### Zeek logs
 
-Several scripts read logs from Zeek (formerly Bro). They accept its default tab-separated format, including the header lines that start with `#`, and the JSON format with one record per line. Compressed logs must be decompressed first.
+Several scripts read logs from Zeek (formerly Bro). They accept its default tab-separated format, including the header lines that start with `#`, and the JSON format with one record per line. Logs compressed with gzip (`.log.gz`) are also accepted.
 
 #### Tests
 
