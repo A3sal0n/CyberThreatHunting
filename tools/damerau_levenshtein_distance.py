@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 #Copyright (C) 2018  Leonardo Mokarzel Falcon
 #
@@ -15,71 +15,44 @@
 #You should have received a copy of the GNU General Public License
 #along with this program.  If not, see <http://www.gnu.org/licenses/>
 
-import sys
+import argparse
 import json
-import getopt
+import sys
 from datetime import datetime
+
 from lib.damerau_levenshtein import DamerauLevenshtein
 
 
-def main(argv):
-    startTime = datetime.now()
-    tdist = ''
-    ifile = ''
-    ofile = ''
+def main(argv=None):
+    start_time = datetime.now()
+
+    parser = argparse.ArgumentParser(description='Find domains with names very close to well-known domains')
+    parser.add_argument('-t', '--tdist', required=True, choices=['domains'], help='type of data to analyze')
+    parser.add_argument('-i', '--ifile', required=True, help='input file with one domain per line')
+    parser.add_argument('-o', '--ofile', required=True, help='output file, with one JSON object per line')
+    args = parser.parse_args(argv)
 
     try:
-        opts, args = getopt.getopt(argv, "ht:i:o:", ["tdist=", "ifile=", "ofile="])
-    except getopt.GetoptError:
-        print 'damerau_levenshtein_distance.py -t <domains> -i <input file> -o <output file>'
-        sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print 'damerau_levenshtein_distance.py -t <domains> -i <input file> -o <output file>'
-            sys.exit()
-        elif opt in ("-t", "--tdist"):
-            tdist = arg
-        elif opt in ("-i", "--ifile"):
-            ifile = arg
-        elif opt in ("-o", "--ofile"):
-            ofile = arg
+        with open(args.ifile, encoding='utf-8-sig') as f:
+            items = f.read().splitlines()
+    except OSError as e:
+        sys.exit(f'The input file cannot be opened: {e}')
 
-    lines = []
-    try:
-        f = open(ifile, 'r')
-        lines = f.readlines()
-        f.close()
-    except IOError:
-        print 'The file ' + ifile + ' was not found or cannot be opened!'
-        print 'damerau_levenshtein_distance.py -t <domains> -i <input file> -o <output file>'
-        sys.exit(2)
+    res = DamerauLevenshtein(items).calc_distance_domains()
 
-    items = []
-    for line in lines:
-        items.append(line.strip())
-
-    dl = DamerauLevenshtein(tdist, items)
-
-    res = dl.calc_distance_domains()
-
-    if res is not None:
+    if res:
         try:
-            f = open(ofile, 'w')
-            for item in res:
-                f.write(json.dumps(item) + '\n')
-            f.close()
-        except IOError:
-            print 'The file ' + ofile + ' could not be created!'
-            print 'damerau_levenshtein_distance.py -t <domains> -i <input file> -o <output file>'
-            sys.exit(2)
+            with open(args.ofile, 'w', encoding='utf-8') as f:
+                for item in res:
+                    f.write(json.dumps(item) + '\n')
+        except OSError as e:
+            sys.exit(f'The output file cannot be created: {e}')
+        print(f'{len(res)} suspicious entries have been saved to the file {args.ofile}')
     else:
-        print 'No suspicious entries were found!'
+        print('No suspicious entries were found, so no output file was written')
 
-    print 'Done!'
-    print 'Your results have been saved to the file ', ofile
-    print 'Time elapsed: ' + str(datetime.now() - startTime)
-    print 'Have a nice day!'
+    print(f'Time elapsed: {datetime.now() - start_time}')
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()
