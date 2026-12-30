@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 #Copyright (C) 2018  Leonardo Mokarzel Falcon
 #
@@ -15,162 +15,128 @@
 #You should have received a copy of the GNU General Public License
 #along with this program.  If not, see <http://www.gnu.org/licenses/>
 
-import sys
-import getopt
+import argparse
 import json
 import math
-from datetime import datetime
-from bat import dataframe_to_matrix
-import pandas as pd
-from sklearn.ensemble import IsolationForest
+import sys
 from collections import Counter
-import numpy as np
+from datetime import datetime
+
 from sklearn.cluster import KMeans
-import warnings
+from sklearn.ensemble import IsolationForest
+from sklearn.preprocessing import MinMaxScaler
 
-
-def ttl_avg(ttls):
-    sum = 0
-    for ttl in ttls:
-        sum += ttl
-    return sum/len(ttls)
-
-
-def string_encode(data):
-    alphabet = '0123456789abcdefghijklmnopqrstuvwxyz.: '
-    char_to_int = dict((c, i) for i, c in enumerate(alphabet))
-    integer_encoded = [char_to_int[char.decode("ascii")] for char in data]
-    encoded = ""
-    for n in integer_encoded:
-        encoded += str(n)
-    return int(encoded)
+# Value for the fields that are not present in a record. Bro/Zeek leaves out the
+# fields without data, e.g. there are no TTLs when the domain does not exist.
+MISSING = -1
+MAX_CLUSTERS = 4
+SEED = 42
 
 
 def entropy(s):
-    "Calculates the Boltzmann entropy of a string"
-    l = float(len(s))
-    return -sum(map(lambda a: (a / l) * math.log((a / l), 2), Counter(s).values()))
+    """Calculates the Shannon entropy of a string"""
+    length = len(s)
+    return -sum(n / length * math.log2(n / length) for n in Counter(s).values())
 
 
-def select_fields(data):
-    output = []
-    selected = []
-    for i in range(len(data)):
-        try:
-            row = {}
-            if '.local' not in data[i]['query']:
-                row['id.resp_p'] = int(data[i]['id.resp_p'])
-                row['rtt'] = int(float(data[i]['rtt']) * 1000)
-                row['q_length'] = len(data[i]['query'])
-                row['q_entropy'] = entropy(data[i]['query'])
-                row['qclass'] = int(data[i]['qclass'])
-                row['qtype'] = int(data[i]['qtype'])
-                row['rcode'] = int(data[i]['rcode'])
-                ttls = data[i]['TTLs']
-                row['ttl_avg'] = ttl_avg(ttls)
-                output.append(row)
-                selected.append(i)
-        except KeyError:
-            pass
-    return output, selected
+def load_records(ifile):
+    """Return the DNS records in a Bro/Zeek log, which must be in JSON format"""
+    records = []
+    with open(ifile, encoding='utf-8') as f:
+        for number, line in enumerate(f, 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if not isinstance(record, dict):
+                sys.exit(f'Line {number} is not a JSON record. The Bro DNS log must be in JSON format')
+            records.append(record)
+    return records
 
 
-def main(argv):
-    startTime = datetime.now()
+def is_relevant(record):
+    query = record.get('query', '').rstrip('.').lower()
+    return bool(query) and not query.endswith('.local')
 
-    print 'Starting...\n'
-    
-    ifile = None
-    cont = None
+
+def get_features(record):
+    query = record['query']
+    ttls = record.get('TTLs')
+    rtt = record.get('rtt')
+    return [
+        record.get('id.resp_p', MISSING),
+        MISSING if rtt is None else rtt * 1000,
+        len(query),
+        entropy(query),
+        record.get('qclass', MISSING),
+        record.get('qtype', MISSING),
+        record.get('rcode', MISSING),
+        sum(ttls) / len(ttls) if ttls else MISSING,
+    ]
+
+
+def find_outliers(records, contamination):
+    """Return the outliers found by the Isolation Forest algorithm"""
+    features = MinMaxScaler().fit_transform([get_features(r) for r in records])
+    model = IsolationForest(max_samples=min(100, len(records)), contamination=contamination, random_state=SEED)
+    return [r for r, label in zip(records, model.fit_predict(features)) if label == -1]
+
+
+def cluster_records(records):
+    """Return the records grouped in clusters by the KMeans algorithm"""
+    features = MinMaxScaler().fit_transform([get_features(r) for r in records])
+    # There can't be more clusters than distinct observations
+    num_clusters = min(len({tuple(row) for row in features}), MAX_CLUSTERS)
+    labels = KMeans(n_clusters=num_clusters, n_init=10, random_state=SEED).fit_predict(features)
+    return [[r for r, label in zip(records, labels) if label == n] for n in range(num_clusters)]
+
+
+def contamination_value(text):
+    value = float(text)
+    if not 0 < value <= 0.5:
+        raise argparse.ArgumentTypeError('must be greater than 0 and not greater than 0.5')
+    return value
+
+
+def main(argv=None):
+    start_time = datetime.now()
+
+    parser = argparse.ArgumentParser(description='Find outliers in Bro/Zeek DNS logs using Isolation Forest')
+    parser.add_argument('-i', '--ifile', required=True, help='Bro/Zeek DNS log in JSON format')
+    parser.add_argument('-c', '--cont', type=contamination_value, default=0.1,
+                        help='contamination, the expected proportion of outliers (default: %(default)s)')
+    args = parser.parse_args(argv)
 
     try:
-        opts, args = getopt.getopt(argv, "hi:c:", ["ifile=", "cont=",])
-    except getopt.GetoptError:
-        print 'Check your input parameters'
-        print 'bro-dns-ml-hunt.py -i <input Bro DNS file> -c <contamination>'
-        sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print 'bro-dns-ml-hunt.py -i <input Bro DNS file> -c <contamination>'
-            sys.exit()
-        elif opt in ("-i", "--ifile"):
-            ifile = arg
-        elif opt in ("-c", "--cont"):
-            cont = float(arg)
+        records = [r for r in load_records(args.ifile) if is_relevant(r)]
+    except OSError as e:
+        sys.exit(f'The input file cannot be opened: {e}')
 
-    if not ifile:
-        print 'A Bro log file must be provided as input'
-        print 'bro-dns-ml-hunt.py -i <input Bro DNS file> -c <contamination>'
-        sys.exit(2)
+    if not records:
+        sys.exit('The input file does not contain any relevant DNS records')
 
-    if not cont:
-        print 'Using default contamination value: 0.1'
-        cont = 0.2
+    outliers = find_outliers(records, args.cont)
 
-    rng = np.random.RandomState(42)
+    if outliers:
+        with open('outliers.json', 'w', encoding='utf-8') as f:
+            for record in outliers:
+                f.write(json.dumps(record) + '\n')
 
-    # Loading target data set
-    f = open(ifile, 'r')
-    lines = f.readlines()
-    f.close()
+        with open('kmeans-clusters.json', 'w', encoding='utf-8') as f:
+            for number, cluster in enumerate(cluster_records(outliers)):
+                f.write(f'#Cluster {number}: {len(cluster)} observations\n')
+                for record in cluster:
+                    f.write(json.dumps(record) + '\n')
 
-    data = []
-    for line in lines:
-        data.append(json.loads(line.strip()))
+        print(f'{len(outliers)} of {len(records)} records are outliers')
+        print('Your results have been saved to the files outliers.json and kmeans-clusters.json')
+    else:
+        print('No outliers were found, so no output files were written')
 
-    original_data = data
-
-    target_data, srows = select_fields(original_data)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        # Create pandas dataframe
-
-        bro_target_df = pd.DataFrame.from_dict(target_data, orient='columns')
-
-        to_matrix = dataframe_to_matrix.DataFrameToMatrix()
-
-        bro_target_matrix = to_matrix.fit_transform(bro_target_df)
-
-        # Train using the Isolation Forest model
-        iForest = IsolationForest(max_samples=100, contamination=cont, random_state=rng, verbose=False)
-        iForest.fit(bro_target_matrix)
-
-        # Get predictions
-        outliers = iForest.predict(bro_target_matrix)
-
-        # Save all outliers
-        f = open('outliers.json', 'w')
-        for i in range(len(outliers)):
-            if outliers[i] == -1:
-                f.write(json.dumps(original_data[srows[i]]) + '\n')
-        f.close()
-
-        # Isolate outliers
-        odd_df = bro_target_df[outliers == -1]
-
-        # Explore outliers with the help from KMeans
-        odd_matrix = to_matrix.fit_transform(odd_df)
-        num_clusters = min(len(odd_df), 4)  # 4 clusters unless we have less than 4 observations
-        odd_df['cluster'] = KMeans(n_clusters=num_clusters).fit_predict(odd_matrix)
-
-        # Group the dataframe by cluster
-        cluster_groups = odd_df[['cluster']].groupby('cluster')
-
-        # Save all outliers per cluster
-        f = open('kmeans-clusters.json', 'w')
-        for key, group in cluster_groups:
-            f.write('#Cluster {:d}: {:d} observations'.format(key, len(group)) + '\n')
-            np_matrix = group.to_records()
-            for item in np_matrix:
-                f.write(json.dumps(original_data[srows[item[0]]]) + '\n')
-        f.close()
-
-    print '\nDone!'
-    print 'Your results have been saved to the files outliers.json and kmeans-clusters.json'
-    print 'Time elapsed: ' + str(datetime.now() - startTime)
-    print 'Have a nice day!'
+    print(f'Time elapsed: {datetime.now() - start_time}')
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()

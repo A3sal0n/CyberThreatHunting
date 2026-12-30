@@ -13,58 +13,43 @@
 #You should have received a copy of the GNU General Public License
 #along with this program.  If not, see <http://www.gnu.org/licenses/>
 
-import sys
-import sqlite3 as lite
+from collections import defaultdict
+
 from pyxdameraulevenshtein import normalized_damerau_levenshtein_distance
+
+from lib.domains import load_top_domains
+
+MAX_DISTANCE = 0.2
 
 
 class DamerauLevenshtein:
-    def __init__(self, tdist, data):
-        self.tdist = tdist
-        self.data = set(data)
-        self.top_domains_db = 'shared/top_domains.sqlite'
-        self.top_domains = set()
+    def __init__(self, data, top_domains=None):
+        if top_domains is None:
+            top_domains = load_top_domains(10000)
+        self.data = {item.strip().lower() for item in data if item.strip()}
+        self.top_domains = top_domains
+        self.by_length = defaultdict(list)
+        for domain in sorted(top_domains):
+            self.by_length[len(domain)].append(domain)
 
-        if (tdist == 'domains'):
-            self.load_top_domains()
-        else:
-            print 'Unknown option:', tdist
-            print 'damerau_levenshtein_distance.py -t <domain> -i <input file> -o <output file>'
-            sys.exit(2)
+    def candidates(self, item):
+        """Yield the top domains whose length is close enough to be a match.
+
+        The distance is at least the difference in length divided by the longest
+        length, so all the other domains can be skipped without comparing them.
+        """
+        for length, domains in self.by_length.items():
+            if abs(length - len(item)) < MAX_DISTANCE * max(length, len(item)):
+                yield from domains
 
     def calc_distance_domains(self):
-        not_in_top = []
         output = []
-        for item in self.data:
-            if item not in self.top_domains:
-                not_in_top.append(item)
-
-        for item in not_in_top:
-            entry = {item: {}}
-            flag = False
-            for td in self.top_domains:
-                dist = normalized_damerau_levenshtein_distance(item, td)
-                if 0 < dist < 0.2:
-                    entry[item][td] = dist
-                    flag = True
-            if flag is True:
-                output.append(entry)
-        if len(output) > 0:
-            return output
-        else:
-            return None
-
-    def load_top_domains(self):
-        con = lite.connect(self.top_domains_db)
-        con.text_factory = str
-        with con:
-            cur = con.cursor()
-            cur.execute("SELECT domain FROM domains")
-            rows = cur.fetchall()
-            domains = []
-            if rows:
-                for i in range(10000):
-                    domains.append(rows[i][0])
-            else:
-                pass
-        self.top_domains = set(domains)
+        for item in sorted(self.data - self.top_domains):
+            matches = {}
+            for domain in self.candidates(item):
+                dist = normalized_damerau_levenshtein_distance(item, domain)
+                if 0 < dist < MAX_DISTANCE:
+                    matches[domain] = dist
+            if matches:
+                output.append({item: matches})
+        return output

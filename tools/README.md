@@ -4,9 +4,15 @@ This folder contains a collection of scripts which can be used to hunt for diffe
 
 #### Requirements
 
-Install the requirements for all the scripts using the command below:
+The scripts need Python 3 and have been tested with Python 3.11. Install the requirements for all of them using the command below, from this folder:
 
 `pip install -r requirements.txt`
+
+All the scripts work offline. Use the option `-h` to see the parameters of a script.
+
+#### Tests
+
+`python -m unittest discover tests`
 
 ### Damerau Levenshtein Distance
 
@@ -42,9 +48,9 @@ Sample input:
 
 Sample output:
 
-`{"gooogle.com": {"google.com": 0.09090909361839294, "google.cm": 0.1818181872367859}}`
+`{"gooogle.com": {"google.cm": 0.18181818181818182, "google.com": 0.09090909090909091}}`
 
-`{"faceboook.com": {"facebook.com": 0.07692307978868484}}`
+`{"faceboook.com": {"facebook.com": 0.07692307692307693}}`
 
 ### Hunting on Bro DNS logs using Isolation Forest
 
@@ -52,7 +58,7 @@ This script allows detecting outliers in Bro DNS logs using the Isolation Forest
 
 #### Requirements
 
-The Bro DNS log records must have json format (https://www.bro.org/sphinx/scripts/policy/tuning/json-logs.bro.html)
+The Bro (now called Zeek) DNS log records must have JSON format, with one record per line.
 
 #### Usage
 
@@ -60,7 +66,9 @@ The Bro DNS log records must have json format (https://www.bro.org/sphinx/script
 
 The script saves the results in two different files: outliers.json and kmeans-clusters.json. The first file contains all the outlier events detected and the second the same events but clustered using the algorithm KMeans.
 
-The user can set the value for the [contamination](http://scikit-learn.org/stable/modules/generated/sklearn.ensemble.IsolationForest.html) parameter which can have a direct impact on how many outliers the algorightm will return. In general with higher values of contamination more outliers will be returned. The default value is 0.1.
+The user can set the value for the [contamination](http://scikit-learn.org/stable/modules/generated/sklearn.ensemble.IsolationForest.html) parameter which can have a direct impact on how many outliers the algorightm will return. In general with higher values of contamination more outliers will be returned. The value must be greater than 0 and not greater than 0.5. The default value is 0.1.
+
+Failed lookups, which have no TTLs, are included in the analysis because a large number of them can be a sign of DGA-enabled malware.
 
 ### Hunting for DGA-enabled malware in packet captures or DNS logs
 
@@ -69,3 +77,11 @@ This script allows detecting randomly generated domains which are typically used
 #### Usage
 
 `dga-hunt.py -s <csv/pcap> -i <input file> -o <output file>`
+
+Example:
+
+`python dga-hunt.py -s pcap -i data/capture_win11_dga_locky.pcap -o results.txt`
+
+CSV files must have the domains in the first column. A header is optional.
+
+The script evaluates registered domains, e.g. `google.co.uk` for `www.google.co.uk`, and ignores the ones in a list of popular domains. Some legitimate domains may still be reported, and domains generated from dictionary words are usually not detected.

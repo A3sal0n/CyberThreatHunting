@@ -1,4 +1,4 @@
-#!/usr/bin/python
+#!/usr/bin/env python3
 
 #Copyright (C) 2018  Leonardo Mokarzel Falcon
 #
@@ -15,188 +15,92 @@
 #You should have received a copy of the GNU General Public License
 #along with this program.  If not, see <http://www.gnu.org/licenses/>
 
-import sys
-from scapy.all import *
-import getopt
-from datetime import datetime
-import sqlite3 as lite
-import requests
-import re
+import argparse
+import csv
 import math
+import sys
 from collections import Counter
-import socket
+from datetime import datetime
+
+from scapy.all import DNSQR, PcapReader
+from scapy.error import Scapy_Exception
+
 import lib.gib_detect_train as gib
-import pickle
+from lib.domains import load_top_domains, registered_domain
 
 
-def main(argv):
-    startTime = datetime.now()
-    source = ''
-    ifile = ''
-    ofile = ''
-    domains = []
+def main(argv=None):
+    start_time = datetime.now()
+
+    parser = argparse.ArgumentParser(description='Find randomly generated domains, typically used by malware')
+    parser.add_argument('-s', '--source', required=True, choices=['csv', 'pcap'], help='type of input file')
+    parser.add_argument('-i', '--ifile', required=True,
+                        help='packet capture, or CSV file with the domains in the first column')
+    parser.add_argument('-o', '--ofile', required=True, help='output file, with one domain per line')
+    args = parser.parse_args(argv)
 
     try:
-        opts, args = getopt.getopt(argv, "hs:i:o:", ["source=", "ifile=", "ofile="])
-    except getopt.GetoptError:
-        print('dga-hunt.py -s <csv/pcap> -i <input file> -o <output file>')
-        sys.exit(2)
-    for opt, arg in opts:
-        if opt == '-h':
-            print('dga-hunt.py -s <csv/pcap> -i <input file> -o <output file>')
-            sys.exit()
-        elif opt in ("-s", "--source"):
-            source = arg
-        elif opt in ("-i", "--ifile"):
-            ifile = arg
-        elif opt in ("-o", "--ofile"):
-            ofile = arg
+        if args.source == 'csv':
+            domains = get_csv_domains(args.ifile)
+        else:
+            domains = get_pcap_domains(args.ifile)
+    except (OSError, Scapy_Exception) as e:
+        sys.exit(f'The input file cannot be read: {e}')
 
-    if not source or not ifile or not ofile:
-        print('Wrong or incomplete input parameters!')
-        print('dga-hunt.py -s <csv/pcap> -i <input file> -o <output file>')
-        sys.exit()
+    if not domains:
+        sys.exit('The input file does not contain any valid domains')
 
-    print('Generating and training Markov model')
-    gib.train()
+    print('Training Markov model')
+    model_mat, threshold = gib.train()
 
-    print('Retrieving list of TLDs and Alexa top domains')
-    tlds = get_tlds()
-    topd = get_top_domains('shared/top_domains.sqlite')
+    res = find_bad_domains(load_top_domains(), domains, model_mat, threshold)
 
-    if source == 'csv':
-        lines = []
+    if res:
         try:
-            f = open(ifile, 'r')
-            lines = f.readlines()
-            f.close()
-        except IOError:
-            print('The file ' + ifile + ' was not found or cannot be opened!')
-            print('dga-hunt.py -s <csv/pcap> -i <input file> -o <output file>')
-            sys.exit(2)
-
-        lines.pop(0)
-        for line in lines:
-            domain = line.strip()
-            if domain not in domains:
-                domains.append(domain.lower())
-        domains = set(domains)
-        res = find_bad_domains(topd, domains)
-        if res is None:
-            print('No suspicious domain were found. Congratulations!')
-        else:
-            f = open(ofile, 'w')
-            for domain in res:
-                f.write(domain + '\n')
-            f.close()
-    elif source == 'pcap':
-        domains = get_pcap_domains(ifile, tlds)
-        res = find_bad_domains(topd, domains)
-        if res is None:
-            print('No suspicious domain were found. Congratulations!')
-        else:
-            f = open(ofile, 'w')
-            for domain in res:
-                f.write(domain + '\n')
-            f.close()
-
+            with open(args.ofile, 'w', encoding='utf-8') as f:
+                for domain in res:
+                    f.write(domain + '\n')
+        except OSError as e:
+            sys.exit(f'The output file cannot be created: {e}')
+        print(f'{len(res)} of {len(domains)} domains are suspicious and have been saved to the file {args.ofile}')
     else:
-        print('Wrong or incomplete input parameters!')
-        print('dga-hunt.py -s <csv/pcap> -i <input file> -o <output file>')
-        sys.exit(2)
+        print(f'None of the {len(domains)} domains are suspicious, so no output file was written')
 
-    print('Done!')
-    print('Your results have been saved to the file ' + ofile)
-    print('Time elapsed: ' + str(datetime.now() - startTime))
-    print('Have a nice day!')
+    print(f'Time elapsed: {datetime.now() - start_time}')
 
 
-def get_tlds():
-    tlds = []
-    url = 'http://data.iana.org/TLD/tlds-alpha-by-domain.txt'
-    try:
-        r = requests.get(url)
-    except requests.exceptions.ConnectionError:
-        print('Connection error!\nCheck your network connection and try again')
-        sys.exit(2)
-    lines = r.text.split('\n')
-    lines.pop(0)
-    for line in lines:
-        tld = line.strip()
-        if tld:
-            tlds.append(tld.lower())
-    return set(tlds)
+def registered_domains(names):
+    """Return the registered domains of a list of host names, ignoring the invalid ones"""
+    return {registered_domain(name) for name in set(names)} - {''}
 
 
-def get_top_domains(dbname):
-    con = lite.connect(dbname)
-    con.text_factory = str
-    with con:
-        cur = con.cursor()
-        cur.execute("SELECT domain FROM domains")
-        rows = cur.fetchall()
-        domains = []
-        if rows:
-            for row in rows:
-                domains.append(row[0].lower())
-        else:
-            pass
-        return set(domains)
+def get_csv_domains(csv_file):
+    with open(csv_file, encoding='utf-8-sig', newline='') as f:
+        # A header, if there is one, is ignored because it is not a valid domain
+        return registered_domains(row[0] for row in csv.reader(f) if row)
 
 
-def get_pcap_domains(pcap_file, tlds):
-    p = re.compile(r'^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}$')
-    domains = []
-    try:
-        packets = rdpcap(pcap_file)
-    except IOError:
-        print('Pcap file is not present or cannot be opened!')
-        print('dga-hunt.py -s <csv/pcap> -i <input file> -o <output file>')
-        sys.exit(2)
-    for pkt in packets:
-        if pkt.haslayer(DNSQR):
-            query = pkt[DNSQR].qname.rstrip('.')
-            query = query.lower()
-            res = p.match(query)
-            if res is not None:
-                fields = query.split('.')
-                if fields[-1] in tlds:
-                    domains.append(fields[-2]+'.'+fields[-1])
-    if len(domains) > 0:
-        return set(domains)
-    else:
-        print('The pcap file provided does not contain relevant DNS requests.')
-        print('Repeat your experiment and ensure that the relevant network traffic from the malware sample is captured.')
-        print('dga-hunt.py -s <csv/pcap> -i <input file> -o <output file>')
-        sys.exit(2)
+def get_pcap_domains(pcap_file):
+    names = set()
+    with PcapReader(pcap_file) as packets:
+        for pkt in packets:
+            if pkt.haslayer(DNSQR):
+                names.add(pkt[DNSQR].qname.decode('utf-8', 'replace'))
+    return registered_domains(names)
 
 
 def entropy(s):
-    "Calculates the Boltzmann entropy of a string"
-    l = float(len(s))
-    return -sum(map(lambda a: (a / l) * math.log((a / l), 2), Counter(s).values()))
+    """Calculates the Shannon entropy of a string"""
+    length = len(s)
+    return -sum(n / length * math.log2(n / length) for n in Counter(s).values())
 
 
-def find_bad_domains(topd, domains):
-    model_data = pickle.load(open('shared/gib_model.pki', 'rb'))
-    model_mat = model_data['mat']
-    threshold = model_data['thresh']
-    suspicious = []
-    for domain in domains:
-        if domain not in topd:
-            #resolved = False
-            #try:
-            #    data = socket.gethostbyname(domain)
-            #    resolved = True
-            #except socket.gaierror:
-            #    pass
-            if (entropy(domain) > 3) and (gib.avg_transition_prob(domain, model_mat) < threshold):
-                suspicious.append(domain)
-    if len(suspicious) > 0:
-        return suspicious
-    else:
-        return None
+def find_bad_domains(topd, domains, model_mat, threshold):
+    return sorted(domain for domain in domains
+                  if domain not in topd
+                  and entropy(domain) > 3
+                  and gib.avg_transition_prob(domain, model_mat) < threshold)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()
