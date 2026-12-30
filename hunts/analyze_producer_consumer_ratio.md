@@ -37,6 +37,8 @@ positive shift in PCR for DNS traffic may indicate DNS Exfil.
 
 **Other Notes**
 
+The script [pcr-hunt.py](../tools/README.md#hunting-for-data-exfiltration-with-the-producer-consumer-ratio) automates this hunt with Zeek conn logs.
+
 
 **More Info**
 

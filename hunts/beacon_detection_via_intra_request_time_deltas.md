@@ -16,6 +16,8 @@ Malware C2 often utilizes regular request intervals ("beacons") to maintain cont
 
 **Other Notes**
 
+The script [beacon-hunt.py](../tools/README.md#hunting-for-beacons-in-zeek-logs) automates this hunt with Zeek conn, http and ssl logs.
+
 
 **More Info**
 
