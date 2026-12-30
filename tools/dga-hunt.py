@@ -40,7 +40,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description='Find randomly generated domains, typically used by malware')
     parser.add_argument('-s', '--source', required=True, choices=['csv', 'pcap', 'zeek'], help='type of input file')
     parser.add_argument('-i', '--ifile', required=True,
-                        help='packet capture, Zeek DNS log in JSON format, or CSV file with the domains in the first column')
+                        help='packet capture, Zeek DNS log, or CSV file with the domains in the first column')
     parser.add_argument('-o', '--ofile', required=True, help='output file, with one domain per line')
     parser.add_argument('-c', '--clients',
                         help='output file for the clients with many failed lookups, with one JSON object per line')

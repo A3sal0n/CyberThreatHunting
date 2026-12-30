@@ -54,7 +54,7 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(
         description='Find clients that send much more data than they receive, using the Producer-Consumer Ratio (PCR)')
-    parser.add_argument('-i', '--ifile', required=True, help='Zeek conn log in JSON format')
+    parser.add_argument('-i', '--ifile', required=True, help='Zeek conn log')
     parser.add_argument('-o', '--ofile', required=True, help='output file, with one JSON object per line')
     parser.add_argument('-b', '--baseline', help='Zeek conn log of a previous period, to find changes in the PCR')
     parser.add_argument('-p', '--min-pcr', type=float, default=0.4,

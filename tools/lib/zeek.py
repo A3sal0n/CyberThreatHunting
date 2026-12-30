@@ -17,22 +17,92 @@
 
 import ipaddress
 import json
+import re
 from datetime import datetime, timezone
+
+ESCAPED = re.compile(r'\\\\|(?:\\x[0-9a-fA-F]{2})+')
 
 
 def load_records(path):
-    """Read one by one the records in a Bro/Zeek log, which must be in JSON format"""
-    with open(path, encoding='utf-8') as f:
+    """Read one by one the records in a Bro/Zeek log, in JSON or tab-separated format.
+
+    Fields without a value are not included in the records.
+    """
+    header = TsvHeader()
+    # Bytes that are not valid text are kept in the same way as Zeek does, e.g. \\xff
+    with open(path, encoding='utf-8', errors='backslashreplace') as f:
         for number, line in enumerate(f, 1):
+            line = line.rstrip('\n')
             if not line.strip():
                 continue
             try:
-                record = json.loads(line)
-            except ValueError:
-                record = None
-            if not isinstance(record, dict):
-                raise ValueError(f'line {number} is not a JSON record. Bro/Zeek logs must be in JSON format')
+                if line.startswith('#'):
+                    header.read(line)
+                    continue
+                record = header.parse(line) if header.fields else json.loads(line)
+                if not isinstance(record, dict):
+                    raise ValueError
+            except (ValueError, IndexError):
+                raise ValueError(f'line {number} is not valid. The file must be a Bro/Zeek log in JSON format, or '
+                                 'in tab-separated format including the header') from None
             yield record
+
+
+class TsvHeader:
+    """Parser for the tab-separated logs, which are described by the lines starting with #"""
+
+    def __init__(self):
+        self.separator = '\t'
+        self.set_separator = ','
+        self.empty = '(empty)'
+        self.unset = '-'
+        self.fields = []
+        self.types = []
+
+    def read(self, line):
+        if line.startswith('#separator '):
+            self.separator = unescape(line.split(' ', 1)[1])
+            return
+        name, *values = line[1:].split(self.separator)
+        if name == 'set_separator':
+            self.set_separator = values[0]
+        elif name == 'empty_field':
+            self.empty = values[0]
+        elif name == 'unset_field':
+            self.unset = values[0]
+        elif name == 'fields':
+            self.fields = values
+        elif name == 'types':
+            self.types = values
+
+    def parse(self, line):
+        values = line.split(self.separator)
+        if not len(values) == len(self.fields) == len(self.types):
+            raise ValueError
+        return {field: self.convert(value, kind)
+                for field, value, kind in zip(self.fields, values, self.types) if value != self.unset}
+
+    def convert(self, value, kind):
+        if '[' in kind:  # e.g. vector[interval]
+            if value == self.empty:
+                return []
+            kind = kind[kind.index('[') + 1:-1]
+            return [self.convert(v, kind) for v in value.split(self.set_separator) if v != self.unset]
+        if kind in ('time', 'interval', 'double'):
+            return float(value)
+        if kind in ('count', 'int', 'port'):
+            return int(value)
+        if kind == 'bool':
+            return value == 'T'
+        return '' if value == self.empty else unescape(value)
+
+
+def unescape(text):
+    """Decode the characters that Zeek writes as hexadecimal codes, e.g. \\x09"""
+    if '\\' not in text:
+        return text
+    return ESCAPED.sub(lambda match: '\\' if match[0] == '\\\\' else
+                       bytes.fromhex(match[0].replace('\\x', '')).decode('utf-8', 'backslashreplace'), text)
 
 
 def is_internal(destination):
@@ -45,7 +115,7 @@ def is_internal(destination):
 
 
 def parse_time(value):
-    """Convert to seconds any of the time formats supported by Zeek in JSON logs"""
+    """Convert to seconds any of the time formats supported by Zeek"""
     if isinstance(value, str):
         time = datetime.fromisoformat(value.replace('Z', '+00:00'))
         return (time if time.tzinfo else time.replace(tzinfo=timezone.utc)).timestamp()
