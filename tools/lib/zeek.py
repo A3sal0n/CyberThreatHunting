@@ -19,8 +19,7 @@ import json
 
 
 def load_records(path):
-    """Return the records in a Bro/Zeek log, which must be in JSON format"""
-    records = []
+    """Read one by one the records in a Bro/Zeek log, which must be in JSON format"""
     with open(path, encoding='utf-8') as f:
         for number, line in enumerate(f, 1):
             if not line.strip():
@@ -31,5 +30,4 @@ def load_records(path):
                 record = None
             if not isinstance(record, dict):
                 raise ValueError(f'line {number} is not a JSON record. Bro/Zeek logs must be in JSON format')
-            records.append(record)
-    return records
+            yield record

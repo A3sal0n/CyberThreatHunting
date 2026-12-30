@@ -105,3 +105,27 @@ CSV files must have the domains in the first column. A header is optional.
 The script evaluates registered domains, e.g. `google.co.uk` for `www.google.co.uk`, and ignores the ones in a list of popular domains. Some legitimate domains may still be reported, and domains generated from dictionary words are usually not detected by their name.
 
 Clients are reported when they looked up at least 10 different registered domains that do not exist. Use `-m` to change this number, depending on the period covered by your data. If the clients use an internal DNS server, capture the traffic between them and that server. Otherwise, the server will be reported as the client.
+
+### Hunting for beacons in Zeek logs
+
+This script allows detecting clients that connect to the same destination at regular intervals, which is typical of malware waiting for commands from a C&C server. It automates the hunt [Beacon Detection via Intra-Request Time Deltas](../hunts/beacon_detection_via_intra_request_time_deltas.md).
+
+#### Requirements
+
+The input must be a conn, http or ssl log from Zeek (formerly Bro) in JSON format. It should cover several hours, or longer to find slow beacons. With http and ssl logs, connections are grouped by host name instead of address, which helps if the destination is behind a CDN or the clients use a proxy.
+
+#### Usage
+
+`beacon-hunt.py -i <Zeek log> -o <output file> [-m <minimum of connections>] [-s <minimum score>] [--internal]`
+
+Example:
+
+`python beacon-hunt.py -i conn.log -o beacons.json`
+
+Sample output:
+
+`{"client": "192.168.1.23", "destination": "203.0.113.20", "port": 443, "proto": "tcp", "score": 0.944, "interval_seconds": 53.9, "connections": 1603, "bytes_sent": 512847, "clients_of_destination": 1, "first_seen": "2025-12-30T00:00:51+00:00", "last_seen": "2025-12-31T00:00:14+00:00"}`
+
+The score goes from 0 (irregular) to 1 (all the intervals are equal). By default, the script reports destinations with a score of at least 0.7 and at least 20 connections, without counting the ones that start within a second of the previous one. Connections to internal addresses are ignored unless the option `--internal` is used.
+
+Many legitimate programs also connect at regular intervals, for example to synchronize the time or to check for updates, so the results need to be reviewed. Destinations contacted by few clients (`clients_of_destination`) are usually more interesting.

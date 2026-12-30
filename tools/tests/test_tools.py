@@ -209,5 +209,74 @@ class IsolationForestTest(ScriptTestCase):
             self.run_script(self.script, '-i', 'dns.log')
 
 
+class BeaconHuntTest(ScriptTestCase):
+    script = load_script('beacon-hunt')
+
+    def setUp(self):
+        super().setUp()
+        self.rng = random.Random(1)
+
+    def times(self, interval, jitter=0.0, count=100):
+        time, times = 1.7e9, []
+        for _ in range(count):
+            time += interval * self.rng.uniform(1 - jitter, 1)
+            times.append(time)
+        return times
+
+    @staticmethod
+    def record(time, client='10.0.0.1', destination='1.2.3.4', **fields):
+        return {'ts': time, 'id.orig_h': client, 'id.resp_h': destination, 'id.resp_p': 443, 'proto': 'tcp', **fields}
+
+    def run_on(self, records, *args):
+        Path('conn.log').write_text('\n'.join(json.dumps(r) for r in records), encoding='utf-8')
+        output = self.run_script(self.script, '-i', 'conn.log', '-o', 'out.json', *args)
+        if not Path('out.json').exists():
+            self.assertIn('no output file', output)
+            return []
+        return [json.loads(line) for line in Path('out.json').read_text(encoding='utf-8').splitlines()]
+
+    def test_finds_only_the_beacon(self):
+        beacon = [self.record(t, orig_bytes=100) for t in self.times(60, jitter=0.2)]
+        rare = [self.record(t, destination='1.2.3.5') for t in self.times(60, count=19)]
+        irregular, time = [], 1.7e9
+        for _ in range(200):
+            time += self.rng.expovariate(1 / 60)
+            irregular.append(self.record(time, client='10.0.0.2'))
+        records = beacon + rare + irregular
+        self.rng.shuffle(records)
+        result, = self.run_on(records)
+        self.assertEqual((result['client'], result['destination'], result['port']), ('10.0.0.1', '1.2.3.4', 443))
+        self.assertEqual((result['connections'], result['bytes_sent']), (100, 10000))
+        self.assertEqual(result['clients_of_destination'], 2)
+        self.assertAlmostEqual(result['interval_seconds'], 54, delta=3)
+        self.assertGreater(result['score'], 0.9)
+
+    def test_tolerates_jitter_missed_beacons_and_bursts(self):
+        self.assertEqual(len(self.run_on([self.record(t) for t in self.times(60, jitter=0.5)])), 1)
+        self.assertEqual(len(self.run_on([self.record(t) for t in self.times(60) if self.rng.random() > 0.2])), 1)
+        bursts = [self.record(t + delay) for t in self.times(60) for delay in (0, 0.3, 0.6)]
+        result, = self.run_on(bursts)
+        self.assertEqual((result['interval_seconds'], result['connections']), (60, 300))
+
+    def test_simultaneous_connections_are_not_a_beacon(self):
+        self.assertEqual(self.run_on([self.record(1.7e9)] * 50), [])
+
+    def test_internal_destinations(self):
+        records = [self.record(t, destination='10.0.0.9') for t in self.times(60)]
+        with self.assertRaisesRegex(SystemExit, 'relevant connections'):
+            self.run_on(records)
+        self.assertEqual(len(self.run_on(records, '--internal')), 1)
+
+    def test_host_names(self):
+        # With a proxy, the destination address is internal but the host is not
+        for fields in ({'host': 'c2.example.com:8080'}, {'server_name': 'c2.example.com'}):
+            result, = self.run_on([self.record(t, destination='10.0.0.9', **fields) for t in self.times(60)])
+            self.assertEqual(result['destination'], 'c2.example.com')
+
+    def test_time_formats(self):
+        for value in (1700000000.5, 1700000000500, '2023-11-14T22:13:20.500000Z'):
+            self.assertEqual(self.script.parse_time(value), 1700000000.5)
+
+
 if __name__ == '__main__':
     unittest.main()
