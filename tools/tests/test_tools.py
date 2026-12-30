@@ -1,6 +1,7 @@
 """Tests for the hunting scripts. Run them with: python -m unittest discover tests"""
 
 import contextlib
+import gzip
 import importlib.util
 import io
 import json
@@ -56,6 +57,22 @@ class ZeekLogTest(ScriptTestCase):
             {'ts': 1700000000.5, 'id.resp_p': 53, 'query': 'example.com', 'AA': True,
              'answers': ['a,b', '1.2.3.4'], 'TTLs': [60.0, 5.5]},
             {'ts': 1700000001.0, 'id.resp_p': 53, 'AA': False, 'answers': []}])
+
+    def test_compressed_log(self):
+        from lib.zeek import load_records
+        lines = [json.dumps({'query': f'{n}.example.com'}) for n in range(1000)]
+        data = gzip.compress('\n'.join(lines).encode())
+        # The name does not matter, and joined gzip files are also valid
+        Path('zeek.log').write_bytes(data + gzip.compress(b'\n{"query": "last.example.com"}'))
+        records = list(load_records('zeek.log'))
+        self.assertEqual((len(records), records[-1]), (1001, {'query': 'last.example.com'}))
+
+        damaged = bytearray(data)
+        damaged[len(data) // 2] ^= 0xff
+        for content in (data[:-20], damaged, data + b'xx'):
+            Path('zeek.log').write_bytes(content)
+            with self.assertRaisesRegex(ValueError, 'damaged or incomplete'):
+                list(load_records('zeek.log'))
 
     def test_joined_logs_with_different_fields(self):
         records = self.load(self.HEADER + '1.0\t53\ta.com\tF\t-\t-\n#close\tx\n'
