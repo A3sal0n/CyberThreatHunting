@@ -89,7 +89,7 @@ def main(argv=None):
     start_time = datetime.now()
 
     parser = argparse.ArgumentParser(description='Find outliers in Bro/Zeek DNS logs using Isolation Forest')
-    parser.add_argument('-i', '--ifile', required=True, help='Bro/Zeek DNS log in JSON format')
+    parser.add_argument('-i', '--ifile', required=True, help='Bro/Zeek DNS log')
     parser.add_argument('-c', '--cont', type=contamination_value, default=0.1,
                         help='contamination, the expected proportion of outliers (default: %(default)s)')
     args = parser.parse_args(argv)

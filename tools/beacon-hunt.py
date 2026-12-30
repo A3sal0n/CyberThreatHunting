@@ -35,7 +35,7 @@ def main(argv=None):
     start_time = datetime.now()
 
     parser = argparse.ArgumentParser(description='Find clients that connect to a destination at regular intervals')
-    parser.add_argument('-i', '--ifile', required=True, help='Zeek conn, http or ssl log in JSON format')
+    parser.add_argument('-i', '--ifile', required=True, help='Zeek conn, http or ssl log')
     parser.add_argument('-o', '--ofile', required=True, help='output file, with one JSON object per line')
     parser.add_argument('-m', '--min-connections', type=int, default=20,
                         help='minimum number of connections to a destination (default: %(default)s)')
@@ -121,6 +121,8 @@ def find_beacons(connections, min_connections, min_score):
             continue
         interval, score = get_regularity(events)
         if score >= min_score:
+            # The size is only available in conn logs
+            sizes = [sent for _, sent in details if sent is not None]
             beacons.append({
                 'client': client,
                 'destination': destination,
@@ -129,7 +131,7 @@ def find_beacons(connections, min_connections, min_score):
                 'score': round(score, 3),
                 'interval_seconds': round(interval, 1),
                 'connections': len(details),
-                'bytes_sent': sum(sent or 0 for _, sent in details),
+                'bytes_sent': sum(sizes) if sizes else None,
                 'clients_of_destination': len(clients[destination]),
                 'first_seen': format_time(events[0]),
                 'last_seen': format_time(events[-1]),

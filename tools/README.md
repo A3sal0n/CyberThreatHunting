@@ -10,6 +10,10 @@ The scripts need Python 3 and have been tested with Python 3.11. Install the req
 
 All the scripts work offline. Use the option `-h` to see the parameters of a script.
 
+#### Zeek logs
+
+Several scripts read logs from Zeek (formerly Bro). They accept its default tab-separated format, including the header lines that start with `#`, and the JSON format with one record per line. Compressed logs must be decompressed first.
+
 #### Tests
 
 `python -m unittest discover tests`
@@ -74,7 +78,7 @@ This script allows detecting outliers in Bro DNS logs using the Isolation Forest
 
 #### Requirements
 
-The Bro (now called Zeek) DNS log records must have JSON format, with one record per line.
+The input must be a DNS log from Zeek (formerly Bro).
 
 #### Usage
 
@@ -88,7 +92,7 @@ Failed lookups, which have no TTLs, are included in the analysis because a large
 
 ### Hunting for DGA-enabled malware in packet captures or DNS logs
 
-This script allows detecting randomly generated domains which are typically used by DGA-enabled malware. The script takes as input a packet capture of network traffic, a Bro/Zeek DNS log in JSON format, or a CSV file with the list of domains extracted from DNS logs or other sources.
+This script allows detecting randomly generated domains which are typically used by DGA-enabled malware. The script takes as input a packet capture of network traffic, a Bro/Zeek DNS log, or a CSV file with the list of domains extracted from DNS logs or other sources.
 
 With packet captures and Zeek logs, the script also reports the clients that looked up many different domains that do not exist. This is typical of DGA-enabled malware, and it can reveal infected hosts even if the domains don't look random.
 
@@ -112,7 +116,7 @@ This script allows detecting clients that connect to the same destination at reg
 
 #### Requirements
 
-The input must be a conn, http or ssl log from Zeek (formerly Bro) in JSON format. It should cover several hours, or longer to find slow beacons. With http and ssl logs, connections are grouped by host name instead of address, which helps if the destination is behind a CDN or the clients use a proxy.
+The input must be a conn, http or ssl log from Zeek (formerly Bro). It should cover several hours, or longer to find slow beacons. With http and ssl logs, connections are grouped by host name instead of address, which helps if the destination is behind a CDN or the clients use a proxy. Only conn logs include the bytes sent.
 
 #### Usage
 
@@ -136,7 +140,7 @@ This script allows detecting clients that send much more data than they receive,
 
 #### Requirements
 
-The input must be a conn log from Zeek (formerly Bro) in JSON format.
+The input must be a conn log from Zeek (formerly Bro).
 
 #### Usage
 
@@ -172,7 +176,7 @@ Example:
 
 `python dns-tunnel-hunt.py -s zeek -i dns.log -o tunnels.json`
 
-The input must be a packet capture, or a DNS log from Zeek (formerly Bro) in JSON format.
+The input must be a packet capture, or a DNS log from Zeek (formerly Bro).
 
 Sample output:
 

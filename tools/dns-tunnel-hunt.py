@@ -42,7 +42,7 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(description='Find DNS tunnels, which hide data in the names of subdomains')
     parser.add_argument('-s', '--source', required=True, choices=['pcap', 'zeek'], help='type of input file')
-    parser.add_argument('-i', '--ifile', required=True, help='packet capture, or Zeek DNS log in JSON format')
+    parser.add_argument('-i', '--ifile', required=True, help='packet capture, or Zeek DNS log')
     parser.add_argument('-o', '--ofile', required=True, help='output file, with one JSON object per line')
     parser.add_argument('-m', '--min-subdomains', type=int, default=100,
                         help='minimum number of different subdomains looked up by a client (default: %(default)s)')

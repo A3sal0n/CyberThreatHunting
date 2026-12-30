@@ -39,6 +39,41 @@ class ScriptTestCase(unittest.TestCase):
         return output.getvalue()
 
 
+class ZeekLogTest(ScriptTestCase):
+    HEADER = ('#separator \\x09\n#set_separator\t,\n#empty_field\t(empty)\n#unset_field\t-\n#path\tdns\n'
+              '#fields\tts\tid.resp_p\tquery\tAA\tanswers\tTTLs\n'
+              '#types\ttime\tport\tstring\tbool\tvector[string]\tvector[interval]\n')
+
+    def load(self, text):
+        from lib.zeek import load_records
+        Path('zeek.log').write_text(text, encoding='utf-8')
+        return list(load_records('zeek.log'))
+
+    def test_tab_separated_format(self):
+        self.assertEqual(self.load(
+            self.HEADER + '1700000000.5\t53\texample.com\tT\ta\\x2cb,1.2.3.4\t60.000000,-,5.5\n'
+            '1700000001.0\t53\t-\tF\t(empty)\t-\n#close\t2023-11-14-22-14-00\n'), [
+            {'ts': 1700000000.5, 'id.resp_p': 53, 'query': 'example.com', 'AA': True,
+             'answers': ['a,b', '1.2.3.4'], 'TTLs': [60.0, 5.5]},
+            {'ts': 1700000001.0, 'id.resp_p': 53, 'AA': False, 'answers': []}])
+
+    def test_joined_logs_with_different_fields(self):
+        records = self.load(self.HEADER + '1.0\t53\ta.com\tF\t-\t-\n#close\tx\n'
+                            '#separator \\x09\n#fields\tquery\tts\n#types\tstring\ttime\nb.com\t2.0\n')
+        self.assertEqual([(r['query'], r['ts']) for r in records], [('a.com', 1.0), ('b.com', 2.0)])
+
+    def test_escaped_characters(self):
+        from lib.zeek import unescape
+        for text, expected in ((r'\x2d', '-'), (r'p\xd0\xb0y', 'p\u0430y'), (r'a\\x41', r'a\x41'), (r'\xff', r'\xff'),
+                               (r'Amazon.com\, Inc.', r'Amazon.com\, Inc.')):
+            self.assertEqual(unescape(text), expected)
+
+    def test_invalid_lines(self):
+        for text in (self.HEADER + '1.0\t53\n', self.HEADER + 'x\t53\ta.com\tF\t-\t-\n', '1.0\t53\ta.com\n', '[1]\n'):
+            with self.assertRaisesRegex(ValueError, 'is not valid'):
+                self.load(text)
+
+
 class LookalikesTest(ScriptTestCase):
     script = load_script('damerau_levenshtein_distance')
 
@@ -203,9 +238,9 @@ class IsolationForestTest(ScriptTestCase):
         for count in (1, 20):
             self.assertIn('Time elapsed', self.run_on([self.record('example.com', rcode=0)] * count))
 
-    def test_log_not_in_json_format(self):
-        Path('dns.log').write_text('#separator \\x09\n', encoding='utf-8')
-        with self.assertRaisesRegex(SystemExit, 'JSON format'):
+    def test_invalid_log(self):
+        Path('dns.log').write_text('this is not a log\n', encoding='utf-8')
+        with self.assertRaisesRegex(SystemExit, 'line 1 is not valid'):
             self.run_script(self.script, '-i', 'dns.log')
 
 
@@ -272,6 +307,7 @@ class BeaconHuntTest(ScriptTestCase):
         for fields in ({'host': 'c2.example.com:8080'}, {'server_name': 'c2.example.com'}):
             result, = self.run_on([self.record(t, destination='10.0.0.9', **fields) for t in self.times(60)])
             self.assertEqual(result['destination'], 'c2.example.com')
+            self.assertIsNone(result['bytes_sent'])
 
     def test_time_formats(self):
         for value in (1700000000.5, 1700000000500, '2023-11-14T22:13:20.500000Z'):
